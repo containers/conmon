@@ -88,3 +88,28 @@ wc -c'
     [ -n "$journal_output" ] || die "no journal output for conmon $CONMON_PID"
     assert "$journal_output" !~ "Failed to write to fd container stdin"
 }
+
+@test "attach: a client that does not read does not block conmon" {
+    # The container writes more than the socket buffers can hold, and the
+    # client never reads what conmon sends to it. Conmon must not get stuck
+    # writing to that client: it has to keep logging the container output
+    # and to exit when the container is gone.
+    setup_container_env "yes 'linea de salida del contenedor' | head -c 10485760" ""
+    start_conmon_with_default_args --log-path "k8s-file:$LOG_PATH"
+    wait_for_runtime_status "$CTR_ID" running
+
+    # A client that connects and never reads what conmon sends to it.
+    socat "UNIX-CONNECT:${ATTACH_PATH},socktype=5" EXEC:'sleep 300' &
+    local client_pid=$!
+
+    wait_for_runtime_status "$CTR_ID" stopped
+    # Conmon must not be stuck writing to the client that does not read.
+    wait_for_conmon_exit "$CONMON_PID"
+
+    # The container output was logged, even though the client did not read it.
+    assert_file_exists "$LOG_PATH"
+    run cat "$LOG_PATH"
+    assert "${output}" =~ "linea de salida del contenedor" "'linea de salida del contenedor' found in the log"
+
+    kill "$client_pid" 2>/dev/null || true
+}
