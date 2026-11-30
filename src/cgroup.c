@@ -302,12 +302,21 @@ gboolean check_cgroup2_oom(void)
 
 	_cleanup_fclose_ FILE *fp = fopen(memory_events_file_path, "re");
 	if (fp == NULL) {
-		nwarnf("Failed to open cgroups file: %s", memory_events_file_path);
-		/* If the file doesn't exist, the cgroup was likely removed */
-		if (errno == ENOENT) {
+		/* Save errno before logging: fprintf() and syslog() are not
+		 * required to preserve it. */
+		int err = errno;
+
+		/* The cgroup is normally removed before conmon gets here, both
+		 * when the container exits and when the inotify watch fires on
+		 * the removal. ENOENT means the file is gone; ENODEV means the
+		 * kernfs node is already deactivated. Neither is a warning. */
+		if (err == ENOENT || err == ENODEV) {
 			ndebugf("Cgroup appears to have been removed, stopping OOM monitoring");
 			return G_SOURCE_REMOVE;
 		}
+
+		errno = err;
+		pwarnf("Failed to open cgroups file: %s", memory_events_file_path);
 		return G_SOURCE_CONTINUE;
 	}
 
