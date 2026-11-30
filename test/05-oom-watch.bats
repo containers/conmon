@@ -47,9 +47,15 @@ setup_file() {
     assert_success
 }
 
-@test "OOM watch: removed memory.events closes observation" {
+@test "OOM watch: removed memory.events closes observation without a warning" {
     run "$BATS_FILE_TMPDIR/oom-watch" removed-file "$BATS_TEST_TMPDIR"
     assert_success
+    # A cgroup that is already gone is the normal end of OOM monitoring, not a
+    # warning condition (containers/conmon#728).
+    if [[ "$output" == *"Failed to open cgroups file"* ]]; then
+        echo "unexpected warning for a removed cgroup: $output"
+        return 1
+    fi
 }
 
 @test "OOM watch: marker failure leaves observation available for retry" {
