@@ -202,7 +202,13 @@ void do_exit_command(void)
 	}
 
 	if (exit_pid) {
-		int ret, exit_status = 0;
+		int ret;
+		/*
+		 * -1 means "the exit command has not been reaped yet". 0 is a
+		 * valid status (the exit command succeeded), so it cannot be used
+		 * as the "not collected" marker.
+		 */
+		int exit_status = -1;
 
 		/*
 		 * Make sure to cleanup any zombie process that the container runtime
@@ -211,14 +217,16 @@ void do_exit_command(void)
 		do {
 			int tmp;
 
-			exit_status = 0;
 			ret = waitpid(-1, &tmp, 0);
 			if (ret == exit_pid)
 				exit_status = get_exit_status(tmp);
 		} while ((ret < 0 && errno == EINTR) || ret > 0);
 
-		if (exit_status)
+		if (exit_status < 0) {
+			nwarn("Failed to collect the exit command status");
+		} else if (exit_status > 0) {
 			_exit(exit_status);
+		}
 
 		return;
 	}
