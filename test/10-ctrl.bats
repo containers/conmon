@@ -87,6 +87,44 @@ test_resize_command_ok() {
     test_resize_command_ok "1 2 2" "2 2"
 }
 
+@test "ctrl: partial ctrl record does not corrupt a winsz message" {
+    # The ctl and winsz fifos are independent streams. A record that arrives
+    # split across two reads on one of them must not be completed with bytes
+    # read from the other.
+    rm -f /tmp/test.txt
+
+    start_conmon_with_default_args --log-path "k8s-file:$LOG_PATH" -t
+    wait_for_runtime_status "$CTR_ID" running
+    local main_conmon_pid=$CONMON_PID
+
+    # An incomplete control record: no trailing newline, so conmon has to keep
+    # it buffered until the rest of it arrives on the ctl fifo.
+    printf '1 3' >"${CTL_PATH}"
+    # Let conmon's main loop consume it before the next write.
+    sleep 0.5
+
+    # A complete record on the other fifo. If both fifos share one receive
+    # buffer, this line is glued to the buffered "1 3" and conmon resizes the
+    # terminal to 1x35 instead of 5x6.
+    printf '5 6\n' >"${BUNDLE_PATH}/winsz"
+
+    # Unblock the container so it reports the size it ended up with.
+    start_conmon_with_default_args \
+        --log-path "k8s-file:$LOG_PATH.exec" \
+        --exec \
+        --exec-process-spec "${BUNDLE_PATH}/process.json"
+
+    wait_for_runtime_status "$CTR_ID" stopped
+    wait_for_conmon_exit "$main_conmon_pid"
+
+    assert_file_exists "$LOG_PATH"
+    run cat "$LOG_PATH"
+    assert "${output}" =~ "5 6"
+    if [[ "${output}" =~ "1 35" ]]; then
+        die "winsz message was corrupted by the buffered ctl record: ${output}"
+    fi
+}
+
 @test "ctrl: rotate logs" {
     start_conmon_with_default_args --log-path "k8s-file:$LOG_PATH" -t
     wait_for_runtime_status "$CTR_ID" running

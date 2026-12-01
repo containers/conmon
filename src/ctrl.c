@@ -15,8 +15,21 @@
 #include <termios.h>
 #include <unistd.h>
 
+#define CTLBUFSZ 200
+
+/*
+ * Per-stream state for read_from_ctrl_buffer(). The window resize fifo and the
+ * terminal control fifo are independent streams, so a partially received
+ * record on one of them must never be completed with bytes read from the
+ * other.
+ */
+struct ctrl_buffer {
+	char buf[CTLBUFSZ];
+	size_t len;
+};
+
 static void resize_winsz(int height, int width);
-static gboolean read_from_ctrl_buffer(int fd, gboolean (*line_process_func)(char *));
+static gboolean read_from_ctrl_buffer(int fd, struct ctrl_buffer *cbuf, gboolean (*line_process_func)(char *));
 static gboolean process_terminal_ctrl_line(char *line);
 static gboolean process_winsz_ctrl_line(char *line);
 static void setup_fifo(int *fifo_r, int *fifo_w, const char *filename, const char *error_var_name);
@@ -94,7 +107,9 @@ exit:
  */
 gboolean ctrl_winsz_cb(int fd, G_GNUC_UNUSED GIOCondition condition, G_GNUC_UNUSED gpointer user_data)
 {
-	return read_from_ctrl_buffer(fd, process_winsz_ctrl_line);
+	static struct ctrl_buffer cbuf;
+
+	return read_from_ctrl_buffer(fd, &cbuf, process_winsz_ctrl_line);
 }
 
 /*
@@ -124,7 +139,9 @@ static gboolean process_winsz_ctrl_line(char *line)
  */
 gboolean ctrl_cb(int fd, G_GNUC_UNUSED GIOCondition condition, G_GNUC_UNUSED gpointer user_data)
 {
-	return read_from_ctrl_buffer(fd, process_terminal_ctrl_line);
+	static struct ctrl_buffer cbuf;
+
+	return read_from_ctrl_buffer(fd, &cbuf, process_terminal_ctrl_line);
 }
 
 /*
@@ -183,22 +200,21 @@ static gboolean process_terminal_ctrl_line(char *line)
  * line_process_func should return TRUE if it succeeds, and FALSE if it fails
  * to process the line.
  */
-static gboolean read_from_ctrl_buffer(int fd, gboolean (*line_process_func)(char *))
+static gboolean read_from_ctrl_buffer(int fd, struct ctrl_buffer *cbuf, gboolean (*line_process_func)(char *))
 {
-#define CTLBUFSZ 200
-	static char ctlbuf[CTLBUFSZ];
-	static int readsz = CTLBUFSZ - 1;
-	static char *readptr = ctlbuf;
-	ssize_t num_read = read(fd, readptr, readsz);
+	ssize_t num_read = read(fd, cbuf->buf + cbuf->len, CTLBUFSZ - 1 - cbuf->len);
+	if (num_read < 0 && (errno == EINTR || errno == EAGAIN))
+		return G_SOURCE_CONTINUE;
 	if (num_read <= 0) {
 		nwarnf("Failed to read from fd %d", fd);
 		return G_SOURCE_CONTINUE;
 	}
 
-	readptr[num_read] = '\0';
-	ndebugf("Got ctl message: %s on fd %d", ctlbuf, fd);
+	cbuf->len += (size_t)num_read;
+	cbuf->buf[cbuf->len] = '\0';
+	ndebugf("Got ctl message: %s on fd %d", cbuf->buf, fd);
 
-	char *beg = ctlbuf;
+	char *beg = cbuf->buf;
 	char *newline = strchrnul(beg, '\n');
 	/* Process each message which ends with a line */
 	while (*newline != '\0') {
@@ -208,28 +224,24 @@ static gboolean read_from_ctrl_buffer(int fd, gboolean (*line_process_func)(char
 		beg = newline + 1;
 		newline = strchrnul(beg, '\n');
 	}
-	if (num_read == (CTLBUFSZ - 1) && beg == ctlbuf) {
+	if (cbuf->len == (size_t)(CTLBUFSZ - 1) && beg == cbuf->buf) {
 		/*
 		 * We did not find a newline in the entire buffer.
 		 * This shouldn't happen as our buffer is larger than
 		 * the message that we expect to receive.
 		 */
 		nwarn("Could not find newline in entire buffer");
+		cbuf->len = 0;
 	} else if (*beg == '\0') {
 		/* We exhausted all messages that were complete */
-		readptr = ctlbuf;
-		readsz = CTLBUFSZ - 1;
+		cbuf->len = 0;
 	} else {
 		/*
 		 * We copy remaining data to beginning of buffer
-		 * and advance readptr after that.
+		 * and advance the write position after that.
 		 */
-		int cp_rem = 0;
-		do {
-			ctlbuf[cp_rem++] = *beg++;
-		} while (*beg != '\0');
-		readptr = ctlbuf + cp_rem;
-		readsz = CTLBUFSZ - 1 - cp_rem;
+		cbuf->len -= (size_t)(beg - cbuf->buf);
+		memmove(cbuf->buf, beg, cbuf->len);
 	}
 
 	return G_SOURCE_CONTINUE;
