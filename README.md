@@ -54,6 +54,20 @@ sudo yum install -y \
   runc
 ```
 
+### openSUSE and related distributions:
+
+``` shell
+sudo zypper install -y \
+  gcc \
+  git \
+  glib2-devel \
+  glibc-devel \
+  systemd-devel \
+  make \
+  pkg-config \
+  runc
+```
+
 ### Debian, Ubuntu, and related distributions:
 
 ``` shell
