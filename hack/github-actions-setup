@@ -187,11 +187,34 @@ install_bats() {
 
 # install_critools installs the cri-tools version given as $1. It is called
 # from install_testdeps, as the version to use is defined by cri-o.
+# $1 is usually a release tag, but cri-o may pin a raw commit SHA instead.
+# `git clone --branch` only accepts branch and tag names, so fall back to a
+# clone that can check out an arbitrary commit.
+#
+# The fallback must not be a shallow fetch of the single commit: cri-tools
+# derives its version from `git describe --tags`, and a depth-1 fetch brings
+# no tags, so the built crictl would report a bare commit SHA. cri-o's test
+# suite parses that version to decide whether to pass `-k` to `crictl rm`,
+# and a SHA makes the check fail, which deletes container logs and breaks
+# the logging tests. Clone the full commit graph and all tags but no file
+# blobs (--filter=blob:none); blobs are fetched on demand at checkout, so
+# the download stays small while `git describe --tags` still works.
 install_critools() {
     local version=$1
     URL=https://github.com/kubernetes-sigs/cri-tools
 
-    git clone --depth 1 --branch "$version" $URL
+    if ! git clone --depth 1 --branch "$version" "$URL" 2>/dev/null; then
+        echo "cri-tools $version is not a branch or tag, fetching it as a commit" >&2
+        rm -rf cri-tools
+        if ! git clone --filter=blob:none --no-checkout "$URL" cri-tools; then
+            echo "ERROR: can't clone cri-tools" >&2
+            return 1
+        fi
+        if ! git -C cri-tools checkout -q --detach "$version"; then
+            echo "ERROR: can't check out cri-tools $version" >&2
+            return 1
+        fi
+    fi
     pushd cri-tools
     make critest crictl
     # Only the install needs root. It needs our PATH as well: the Makefile
