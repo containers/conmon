@@ -100,6 +100,7 @@ wc -c'
     # buffers can hold. The client never reads what conmon sends to it.
     # Conmon must not get stuck writing to that client: it has to keep
     # logging the container output and to exit when the container is gone.
+    # shellcheck disable=SC2016
     create_test_script "slow_output.sh" '#!/bin/sh
 i=0
 while [ "$i" -lt 10 ]; do
