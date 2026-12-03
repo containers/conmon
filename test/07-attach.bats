@@ -6,9 +6,14 @@ setup() {
     check_conmon_binary
     check_runtime_binary
     setup_container_env "cat && echo 'Container stopped!'"
+    ATTACH_CLIENT_PID=""
 }
 
 teardown() {
+    if [[ -n "${ATTACH_CLIENT_PID:-}" ]]; then
+        kill "$ATTACH_CLIENT_PID" 2>/dev/null || true
+        wait "$ATTACH_CLIENT_PID" 2>/dev/null || true
+    fi
     cleanup_test_env
 }
 
@@ -90,17 +95,32 @@ wc -c'
 }
 
 @test "attach: a client that does not read does not block conmon" {
-    # The container writes more than the socket buffers can hold, and the
-    # client never reads what conmon sends to it. Conmon must not get stuck
-    # writing to that client: it has to keep logging the container output
-    # and to exit when the container is gone.
-    setup_container_env "yes 'linea de salida del contenedor' | head -c 10485760" ""
+    # The container writes continuously for a while, so the client is
+    # connected while output is flowing, and writes more than the socket
+    # buffers can hold. The client never reads what conmon sends to it.
+    # Conmon must not get stuck writing to that client: it has to keep
+    # logging the container output and to exit when the container is gone.
+    create_test_script "slow_output.sh" '#!/bin/sh
+i=0
+while [ "$i" -lt 10 ]; do
+    j=0
+    while [ "$j" -lt 1000 ]; do
+        echo "linea de salida del contenedor"
+        j=$((j + 1))
+    done
+    sleep 1
+    i=$((i + 1))
+done'
+    update_container_args "/slow_output.sh"
+
     start_conmon_with_default_args --log-path "k8s-file:$LOG_PATH"
     wait_for_runtime_status "$CTR_ID" running
 
     # A client that connects and never reads what conmon sends to it.
-    socat "UNIX-CONNECT:${ATTACH_PATH},socktype=5" EXEC:'sleep 300' &
-    local client_pid=$!
+    # nofork makes socat exec sleep directly, so killing the pid closes
+    # the socket; the redirection keeps it from holding the test's output.
+    socat "UNIX-CONNECT:${ATTACH_PATH},socktype=5" EXEC:'sleep 300',nofork >/dev/null 2>&1 &
+    ATTACH_CLIENT_PID=$!
 
     wait_for_runtime_status "$CTR_ID" stopped
     # Conmon must not be stuck writing to the client that does not read.
@@ -110,6 +130,4 @@ wc -c'
     assert_file_exists "$LOG_PATH"
     run cat "$LOG_PATH"
     assert "${output}" =~ "linea de salida del contenedor" "'linea de salida del contenedor' found in the log"
-
-    kill "$client_pid" 2>/dev/null || true
 }
