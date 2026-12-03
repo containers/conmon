@@ -321,12 +321,24 @@ void write_back_to_remote_consoles(char *buf, int len)
 		struct remote_sock_s *remote_sock = g_ptr_array_index(local_mainfd_stdin.readers, i - 1);
 
 #ifdef __FreeBSD__
-		if (remote_sock->writable && send(remote_sock->fd, buf, len, MSG_EOR) < 0) {
+		if (remote_sock->writable && send(remote_sock->fd, buf, len, MSG_EOR | MSG_DONTWAIT) < 0) {
 #else
-		if (remote_sock->writable && write_all(remote_sock->fd, buf, len) < 0) {
+		/*
+		 * The socket is a SOCK_SEQPACKET one, so a message is sent as a
+		 * whole or not at all. Do not block here: a client that does not
+		 * read would otherwise stall the whole main loop.
+		 */
+		if (remote_sock->writable && send(remote_sock->fd, buf, len, MSG_DONTWAIT) < 0) {
 #endif
-			nwarn("Failed to write to remote console socket");
-			remote_sock_shutdown(remote_sock, SHUT_WR);
+			/*
+			 * EAGAIN means the client is not keeping up. Drop this
+			 * message instead of stalling the main loop; the log file
+			 * still has it.
+			 */
+			if (errno != EAGAIN && errno != EWOULDBLOCK) {
+				nwarnf("Failed to write to remote console socket: %m");
+				remote_sock_shutdown(remote_sock, SHUT_WR);
+			}
 		}
 	}
 }
