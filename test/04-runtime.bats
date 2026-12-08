@@ -183,3 +183,36 @@ conmon_open_files() {
     assert_json "${output}" =~ "\"message\":"
     assert_json "${output}" =~ "runc create failed"
 }
+
+@test "runtime: --timeout does not kill conmon with the container in its process group" {
+    # A runtime may leave the container in conmon's own process group: the
+    # fake runtime starts the container as a background job, which stays in
+    # the runtime's group, and so in conmon's. On --timeout, conmon must kill
+    # the container and report the timeout, not kill its own group and
+    # itself with it.
+    local fake_runtime exit_dir
+    fake_runtime=$(create_fake_runtime)
+    exit_dir="$TEST_TMPDIR/exits"
+    mkdir -p "$exit_dir"
+
+    run timeout 10s "$CONMON_BINARY" \
+        --cid "$CTR_ID" \
+        --cuuid "$CTR_ID" \
+        --runtime "$fake_runtime" \
+        --bundle "$BUNDLE_PATH" \
+        --socket-dir-path "$SOCKET_PATH" \
+        --container-pidfile "$TEST_TMPDIR/container-pidfile" \
+        --conmon-pidfile "$TEST_TMPDIR/conmon-pidfile" \
+        --exit-dir "$exit_dir" \
+        --log-path "k8s-file:$LOG_PATH" \
+        --timeout 1
+    assert_success
+
+    wait_for_conmon_exit "$(cat "$TEST_TMPDIR/conmon-pidfile")"
+
+    # The container was killed, and conmon lived to report the timeout.
+    _pid_is_gone "$(cat "$TEST_TMPDIR/container-pidfile")"
+    assert_file_exists "$exit_dir/$CTR_ID"
+    run cat "$exit_dir/$CTR_ID"
+    assert "$output" == "-1" "exit file reports the timeout"
+}

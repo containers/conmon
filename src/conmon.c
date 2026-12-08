@@ -522,8 +522,11 @@ int main(int argc, char *argv[])
 	if (timed_out && container_pid > 0) {
 		pid_t process_group = getpgid(container_pid);
 		/* if process_group is 1, we will end up calling
-		 *  kill(-1), which kills everything conmon is allowed to. */
-		if (process_group > 1)
+		 *  kill(-1), which kills everything conmon is allowed to.
+		 * If the runtime left the container in our own process group,
+		 * killing the group would kill conmon too, before it writes
+		 * the exit files and runs the exit command. */
+		if (process_group > 1 && process_group != getpgrp())
 			kill(-process_group, SIGKILL);
 		else
 			kill(container_pid, SIGKILL);
