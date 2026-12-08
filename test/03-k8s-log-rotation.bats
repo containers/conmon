@@ -44,29 +44,6 @@ run_conmon_k8s_file() {
         --log-path "k8s-file:$LOG_PATH" "${extra_args[@]}"
 }
 
-# Helper function to create a fake runtime. It behaves like "runtime create"
-# does: it publishes the pid of a process that stays alive and exits itself.
-# That is enough for conmon to consider the container running, without
-# needing a container runtime or a container image.
-create_fake_runtime() {
-    local path="$TEST_TMPDIR/fake-runtime"
-    cat >"$path" <<'EOF'
-#!/bin/bash
-pidfile=""
-prev=""
-for arg in "$@"; do
-    if [ "$prev" = "--pid-file" ]; then
-        pidfile="$arg"
-    fi
-    prev="$arg"
-done
-sleep 30 &
-echo "$!" >"$pidfile"
-EOF
-    chmod +x "$path"
-    echo "$path"
-}
-
 @test "k8s log rotation: should create valid k8s log format" {
     run_conmon_k8s_file
     assert_success
