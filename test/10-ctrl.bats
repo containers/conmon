@@ -87,6 +87,32 @@ test_resize_command_ok() {
     test_resize_command_ok "1 2 2" "2 2"
 }
 
+@test "ctrl: a rejected message does not block the next one" {
+    # A rejected line used to stay at the start of conmon's buffer, so it
+    # was rejected again on every read and nothing after it was processed.
+    test_resize_command_ok $'1 1001 80\n1 2 2' "2 2"
+}
+
+@test "ctrl: a rejected winsz message does not block the next one" {
+    start_conmon_with_default_args --log-path "k8s-file:$LOG_PATH" -t
+    wait_for_runtime_status "$CTR_ID" running
+    local main_conmon_pid=$CONMON_PID
+
+    printf '1001 80\n5 6\n' >"${BUNDLE_PATH}/winsz"
+
+    start_conmon_with_default_args \
+        --log-path "k8s-file:$LOG_PATH.exec" \
+        --exec \
+        --exec-process-spec "${BUNDLE_PATH}/process.json"
+
+    wait_for_runtime_status "$CTR_ID" stopped
+    wait_for_conmon_exit "$main_conmon_pid"
+
+    assert_file_exists "$LOG_PATH"
+    run cat "$LOG_PATH"
+    assert "${output}" =~ "5 6"
+}
+
 @test "ctrl: partial ctrl record does not corrupt a winsz message" {
     # The ctl and winsz fifos are independent streams. A record that arrives
     # split across two reads on one of them must not be completed with bytes
