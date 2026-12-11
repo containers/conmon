@@ -198,7 +198,7 @@ static gboolean process_terminal_ctrl_line(char *line)
  * read_from_ctrl_buffer reads a line (of no more than CTLBUFSZ) from an fd,
  * and calls line_process_func. It is a generic way to handle input on an fd
  * line_process_func should return TRUE if it succeeds, and FALSE if it fails
- * to process the line.
+ * to process the line. The line is dropped in both cases.
  */
 static gboolean read_from_ctrl_buffer(int fd, struct ctrl_buffer *cbuf, gboolean (*line_process_func)(char *))
 {
@@ -218,8 +218,13 @@ static gboolean read_from_ctrl_buffer(int fd, struct ctrl_buffer *cbuf, gboolean
 	char *newline = strchrnul(beg, '\n');
 	/* Process each message which ends with a line */
 	while (*newline != '\0') {
-		if (!line_process_func(beg))
-			return G_SOURCE_CONTINUE;
+		/*
+		 * A line that is rejected has been reported by line_process_func.
+		 * It is dropped like a line that is accepted: leaving it at the
+		 * start of the buffer would reject it again on every read, and
+		 * the lines after it would never be processed.
+		 */
+		line_process_func(beg);
 
 		beg = newline + 1;
 		newline = strchrnul(beg, '\n');
