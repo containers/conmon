@@ -282,6 +282,14 @@ int main(int argc, char *argv[])
 
 		// We don't want runc to be unkillable so we reset the oom_score_adj back to 0
 		reset_oom_adjust();
+		/*
+		 * Run the runtime in a process group of its own. A container that
+		 * the runtime does not setsid() stays in that group, and the
+		 * --timeout kill of the container's process group then kills
+		 * the processes it forked too, without killing conmon.
+		 */
+		if (setpgid(0, 0) < 0)
+			_pexit("Failed to create a process group for the runtime");
 		execv(g_ptr_array_index(runtime_argv, 0), (char **)runtime_argv->pdata);
 		exit(127);
 	}
@@ -526,10 +534,11 @@ int main(int argc, char *argv[])
 		 * Kill the whole process group, so that the processes the
 		 * container forked die with it (rhbz#1774184). But never
 		 * kill(-1): a process group of 1 would kill everything conmon
-		 * is allowed to. And never our own process group: runc and
-		 * crun setsid() the container, but a runtime that does not
-		 * leaves it in conmon's group, and conmon would kill itself
-		 * before it writes the exit files and runs the exit command.
+		 * is allowed to. And never our own process group: conmon
+		 * would kill itself before it writes the exit files and runs
+		 * the exit command. The runtime runs in a group of its own,
+		 * so the container is in conmon's only if the runtime moved
+		 * it there.
 		 */
 		if (process_group > 1 && process_group != own_group) {
 			kill(-process_group, SIGKILL);

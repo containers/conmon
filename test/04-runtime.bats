@@ -184,14 +184,50 @@ conmon_open_files() {
     assert_json "${output}" =~ "runc create failed"
 }
 
-@test "runtime: --timeout does not kill conmon with the container in its process group" {
-    # A runtime may leave the container in conmon's own process group: the
-    # fake runtime starts the container as a background job, which stays in
-    # the runtime's group, and so in conmon's. On --timeout, conmon must kill
-    # the container and report the timeout, not kill its own group and
-    # itself with it.
+# A fake runtime like create_fake_runtime(), whose container forks a process
+# of its own, as a shell running a pipeline would. Neither is setsid(), so
+# both stay in the runtime's process group. The pid of the forked process is
+# written to $TEST_TMPDIR/child-pidfile.
+create_forking_fake_runtime() {
+    local path="$TEST_TMPDIR/forking-fake-runtime"
+    {
+        echo '#!/bin/bash'
+        printf 'child_pidfile=%q\n' "$TEST_TMPDIR/child-pidfile"
+        cat <<'EOF'
+pidfile=""
+prev=""
+for arg in "$@"; do
+    if [ "$prev" = "--pid-file" ]; then
+        pidfile="$arg"
+    fi
+    prev="$arg"
+done
+(
+    sleep 30 &
+    echo "$!" >"$child_pidfile"
+    exec sleep 30
+) &
+echo "$!" >"$pidfile"
+EOF
+    } >"$path"
+    chmod +x "$path"
+    echo "$path"
+}
+
+# A process killed after conmon exited may be left a zombie for a while,
+# depending on who reaps it: count that as dead.
+_process_is_dead() {
+    local state
+    state=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f1)
+    [ -z "$state" ] || [ "$state" = Z ]
+}
+
+@test "runtime: --timeout kills the container and what it forked, but not conmon" {
+    # The runtime does not setsid() the container. conmon must still kill
+    # the processes the container forked on --timeout (rhbz#1774184), and
+    # must not kill itself with them: it has to live to report the timeout.
     local fake_runtime exit_dir
-    fake_runtime=$(create_fake_runtime)
+    fake_runtime=$(create_forking_fake_runtime)
     exit_dir="$TEST_TMPDIR/exits"
     mkdir -p "$exit_dir"
 
@@ -210,13 +246,18 @@ conmon_open_files() {
 
     wait_for_conmon_exit "$(cat "$TEST_TMPDIR/conmon-pidfile")"
 
-    # The container was killed, and conmon lived to report the timeout. A
-    # timeout is reported as -1, not 128+SIGKILL: podman reports the -1 in
-    # the exit file as the exit code of `podman run --timeout` (its
-    # test/system/030-run.bats checks for it), and CRI-O takes -1 with
-    # "command timed out" as an exec probe timing out.
-    _pid_is_gone "$(cat "$TEST_TMPDIR/container-pidfile")"
+    # conmon lived to report the timeout. A timeout is reported as -1, not
+    # 128+SIGKILL: podman reports the -1 in the exit file as the exit code of
+    # `podman run --timeout` (its test/system/030-run.bats checks for it),
+    # and CRI-O takes -1 with "command timed out" as an exec probe timing
+    # out.
     assert_file_exists "$exit_dir/$CTR_ID"
     run cat "$exit_dir/$CTR_ID"
     assert "$output" == "-1" "exit file reports the timeout"
+
+    # The container and the process it forked were killed.
+    retry 10 0.1 _process_is_dead "$(cat "$TEST_TMPDIR/container-pidfile")" ||
+        die "the container survived the timeout"
+    retry 10 0.1 _process_is_dead "$(cat "$TEST_TMPDIR/child-pidfile")" ||
+        die "the process the container forked survived the timeout"
 }
