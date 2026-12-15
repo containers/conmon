@@ -521,12 +521,24 @@ int main(int argc, char *argv[])
 	 */
 	if (timed_out && container_pid > 0) {
 		pid_t process_group = getpgid(container_pid);
-		/* if process_group is 1, we will end up calling
-		 *  kill(-1), which kills everything conmon is allowed to. */
-		if (process_group > 1)
+		pid_t own_group = getpgrp();
+		/*
+		 * Kill the whole process group, so that the processes the
+		 * container forked die with it (rhbz#1774184). But never
+		 * kill(-1): a process group of 1 would kill everything conmon
+		 * is allowed to. And never our own process group: runc and
+		 * crun setsid() the container, but a runtime that does not
+		 * leaves it in conmon's group, and conmon would kill itself
+		 * before it writes the exit files and runs the exit command.
+		 */
+		if (process_group > 1 && process_group != own_group) {
 			kill(-process_group, SIGKILL);
-		else
+		} else {
+			if (process_group == own_group)
+				nwarnf("Container %d is in conmon's process group: killing the container only, processes it forked may survive",
+				       container_pid);
 			kill(container_pid, SIGKILL);
+		}
 		exit_message = TIMED_OUT_MESSAGE;
 	} else {
 		exit_status = get_exit_status(container_status);
