@@ -485,6 +485,29 @@ wait_for_conmon_exit() {
         die "timed out waiting for conmon (pid $pid) to exit"
 }
 
+# Helper function to create a fake runtime. It behaves like "runtime create"
+# does: it publishes the pid of a process that stays alive and exits itself.
+# That is enough for conmon to consider the container running, without
+# needing a container runtime or a container image.
+create_fake_runtime() {
+    local path="$TEST_TMPDIR/fake-runtime"
+    cat >"$path" <<'EOF'
+#!/bin/bash
+pidfile=""
+prev=""
+for arg in "$@"; do
+    if [ "$prev" = "--pid-file" ]; then
+        pidfile="$arg"
+    fi
+    prev="$arg"
+done
+sleep 30 &
+echo "$!" >"$pidfile"
+EOF
+    chmod +x "$path"
+    echo "$path"
+}
+
 # _run_conmon runs conmon with the default arguments plus the ones given,
 # leaving the result in $status and $output as `run` does. $CONMON_PIDFILE and
 # $CONTAINER_PIDFILE are set to the pidfiles this conmon was told to write.
