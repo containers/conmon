@@ -132,3 +132,44 @@ done'
     run cat "$LOG_PATH"
     assert "${output}" =~ "linea de salida del contenedor" "'linea de salida del contenedor' found in the log"
 }
+
+# Prints the CPU time, user and system, that a process has used so far.
+_cpu_ticks() {
+    sed 's/.*) //' "/proc/$1/stat" | awk '{ print $12 + $13 }'
+}
+
+@test "attach: conmon keeps reading from a client after the container closed its stdin" {
+    # The stdin of the fake container is /dev/null, so nobody has the read
+    # side of the stdin pipe open and every write to it fails with EPIPE.
+    local fake_runtime
+    fake_runtime=$(create_fake_runtime)
+
+    "$CONMON_BINARY" \
+        --cid "$CTR_ID" \
+        --cuuid "$CTR_ID" \
+        --runtime "$fake_runtime" \
+        --bundle "$BUNDLE_PATH" \
+        --socket-dir-path "$SOCKET_PATH" \
+        --container-pidfile "$TEST_TMPDIR/container-pidfile" \
+        --conmon-pidfile "$TEST_TMPDIR/conmon-pidfile" \
+        --log-path "k8s-file:$LOG_PATH" \
+        --stdin
+    retry 10 0.1 test -s "$TEST_TMPDIR/container-pidfile" ||
+        die "timed out waiting for the fake container"
+
+    # This is more than the socket buffers can hold, so socat only finishes
+    # if conmon reads it all, rather than retry the first write forever.
+    run timeout 10s socat -u "SYSTEM:head -c 1048576 /dev/zero" "UNIX-CONNECT:${ATTACH_PATH},socktype=5"
+
+    # With nothing left to do, conmon must be idle, not busy retrying.
+    local conmon_pid ticks_before ticks_after
+    conmon_pid=$(cat "$TEST_TMPDIR/conmon-pidfile")
+    ticks_before=$(_cpu_ticks "$conmon_pid")
+    sleep 1
+    ticks_after=$(_cpu_ticks "$conmon_pid")
+
+    kill "$(cat "$TEST_TMPDIR/container-pidfile")"
+    wait_for_conmon_exit "$conmon_pid"
+    assert "$status" -eq 0 "conmon read everything the client sent"
+    assert "$((ticks_after - ticks_before))" -lt "$(($(getconf CLK_TCK) / 2))" "CPU ticks conmon used in 1s"
+}
