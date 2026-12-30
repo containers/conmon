@@ -536,15 +536,23 @@ static void sock_try_write_to_local_sock(struct remote_sock_s *sock)
 
 	if (local_sock->is_stream) {
 		w = write(*(local_sock->fd), sock->buf + sock->off, sock->remaining);
-		if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-			pwarnf("Failed to write to fd %s", local_sock->label);
-		}
 	} else {
 		w = sendto(*(local_sock->fd), sock->buf + sock->off, sock->remaining, MSG_DONTWAIT | MSG_NOSIGNAL,
 			   (struct sockaddr *)local_sock->addr, sizeof(*(local_sock->addr)));
-		if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-			pwarnf("Failed to write to socket %s", local_sock->label);
-		}
+	}
+	if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+		pwarnf("Failed to write to %s %s", local_sock->is_stream ? "fd" : "socket", local_sock->label);
+		/*
+		 * Drop the data, as retrying will not help. If the container closed
+		 * its stdin, poll reports the pipe as ready every time, so keeping
+		 * the data would make the main loop spin.
+		 *
+		 * Datagrams are dropped on purpose even if the error is temporary,
+		 * such as ENOBUFS. Nothing resends a message to the host notify
+		 * socket, so keeping one would block all the later ones.
+		 */
+		sock->remaining = 0;
+		sock->off = 0;
 	}
 	if (w > 0) {
 		sock->off += w;
