@@ -162,14 +162,14 @@ _cpu_ticks() {
     run timeout 10s socat -u "SYSTEM:head -c 1048576 /dev/zero" "UNIX-CONNECT:${ATTACH_PATH},socktype=5"
 
     # With nothing left to do, conmon must be idle, not busy retrying.
-    local conmon_pid ticks_before ticks_after
-    conmon_pid=$(cat "$TEST_TMPDIR/conmon-pidfile")
-    ticks_before=$(_cpu_ticks "$conmon_pid")
+    local pid ticks_before ticks_after
+    pid=$(cat "$TEST_TMPDIR/conmon-pidfile")
+    ticks_before=$(_cpu_ticks "$pid")
     sleep 1
-    ticks_after=$(_cpu_ticks "$conmon_pid")
+    ticks_after=$(_cpu_ticks "$pid")
 
     kill "$(cat "$TEST_TMPDIR/container-pidfile")"
-    wait_for_conmon_exit "$conmon_pid"
+    wait_for_conmon_exit "$pid"
     assert "$status" -eq 0 "conmon read everything the client sent"
     assert "$((ticks_after - ticks_before))" -lt "$(($(getconf CLK_TCK) / 2))" "CPU ticks conmon used in 1s"
 }
