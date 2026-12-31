@@ -257,7 +257,7 @@ static gboolean read_from_ctrl_buffer(int fd, struct ctrl_buffer *cbuf, gboolean
  */
 static void resize_winsz(int height, int width)
 {
-	struct winsize ws;
+	struct winsize ws = {0};
 	ws.ws_row = height;
 	ws.ws_col = width;
 
